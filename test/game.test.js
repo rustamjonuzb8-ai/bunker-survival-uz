@@ -485,7 +485,7 @@ test('rasm fayllari bor va falokat rasmlari DISASTERS bilan bir xil tartibda', (
     assert.equal(t.toLowerCase().replace(/\\'/g, "'"), name, `${i}-falokat rasmi mos emas`);
   });
   // rasmlar Telegram uchun yetarli kichik
-  for (const f of fs.readdirSync(G.ASSET_DIR)) assert.ok(fs.statSync(path.join(G.ASSET_DIR, f)).size < 1_000_000, f);
+  for (const f of fs.readdirSync(G.ASSET_DIR)) assert.ok(fs.statSync(path.join(G.ASSET_DIR, f)).size < (f.endsWith('.mp4') ? 20_000_000 : 1_000_000), f); // Telegram: video 50 MB gacha, bu yerda 20 MB
 });
 
 test('o\'yin boshida falokat rasmi yuboriladi, keyingi safar file_id ishlatiladi', async () => {

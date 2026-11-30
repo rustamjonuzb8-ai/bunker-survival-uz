@@ -30,9 +30,16 @@ const bot = new Telegraf(TOKEN || 'no-token');
 const games = {};     // kod -> o'yin
 const chatGame = {};  // chatId -> kod
 
+// Server qayta ishga tushganda saqlangan o'yinlar tiklanguncha kelgan yangilanishlar kutib turadi
+let restoreGate = null;
+bot.use((ctx, next) => (restoreGate ? restoreGate.then(next) : next()));
+
 // ---------- STATISTIKA VA ADMIN PANEL ----------
 const fs = require('fs');
 const path = require('path');
+const { install: installSendQueue, lowPriority } = require('./sendqueue');
+const { createRemote, createStatsStore } = require('./store');
+const { createGamePersister, deserializeGame } = require('./gamestore');
 const ADMIN_ID = Number(process.env.ADMIN_ID || 0);
 const SB_URL = (process.env.SUPABASE_URL || '').replace(/\/+$/, '');
 const SB_KEY = process.env.SUPABASE_KEY || '';
@@ -104,12 +111,11 @@ const esc = (s) => String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</
 const fmtTime = (ts) => new Date(ts + 5 * 3600000).toISOString().slice(5, 16).replace('T', ' ');
 const userLink = (u) =>
   `<a href="tg://user?id=${u.id}">${esc(u.name || u.first_name || 'Nomalum')}</a>${u.username ? ' @' + esc(u.username) : ''}`;
-const useSb = () => !!(SB_URL && SB_KEY && typeof fetch === 'function');
-function sbHeaders() {
-  const h = { apikey: SB_KEY };
-  if (SB_KEY.startsWith('eyJ')) h.Authorization = `Bearer ${SB_KEY}`;
-  return h;
-}
+const remote = createRemote({ url: SB_URL, key: SB_KEY });
+const useSb = () => remote.enabled;
+const statsStore = createStatsStore({ remote, file: DATA_FILE });
+const GAMES_FILE = process.env.GAMES_FILE || './games.json';
+const gamePersister = createGamePersister({ games, remote, file: GAMES_FILE });
 
 // --- saqlash va yuklash ---
 async function loadDB() {
@@ -118,27 +124,10 @@ async function loadDB() {
   applySettings();
 }
 async function loadDBRaw() {
-  if (useSb()) {
-    try {
-      const r = await fetch(`${SB_URL}/rest/v1/store?id=eq.main&select=data`, { headers: sbHeaders() });
-      if (r.ok) {
-        const rows = await r.json();
-        if (rows[0] && rows[0].data) {
-          DB = Object.assign(DB, rows[0].data);
-          console.log('Statistika Supabase\'dan yuklandi');
-          return;
-        }
-      } else {
-        console.log('Supabase o\'qish xatosi:', r.status);
-      }
-    } catch (e) {
-      console.log('Supabase o\'qish xatosi:', e.message);
-    }
-  }
-  try {
-    if (fs.existsSync(DATA_FILE)) DB = Object.assign(DB, JSON.parse(fs.readFileSync(DATA_FILE, 'utf8')));
-  } catch (e) {
-    console.log('Fayl o\'qish xatosi:', e.message);
+  const r = await statsStore.load();
+  if (r.db) {
+    DB = Object.assign(DB, r.db);
+    console.log(r.source === 'supabase' ? "Statistika Supabase'dan yuklandi" : 'Statistika fayldan yuklandi');
   }
 }
 function saveSoon() {
@@ -146,23 +135,20 @@ function saveSoon() {
   saveTimer = setTimeout(saveNow, 3000);
   if (saveTimer.unref) saveTimer.unref();
 }
+let saveFailures = 0;
 async function saveNow() {
+  if (saveTimer) clearTimeout(saveTimer);
   saveTimer = null;
-  try {
-    fs.writeFileSync(DATA_FILE, JSON.stringify(DB));
-  } catch (e) {}
-  if (useSb()) {
-    try {
-      const r = await fetch(`${SB_URL}/rest/v1/store?on_conflict=id`, {
-        method: 'POST',
-        headers: Object.assign({}, sbHeaders(), { 'Content-Type': 'application/json', Prefer: 'resolution=merge-duplicates' }),
-        body: JSON.stringify([{ id: 'main', data: DB }])
-      });
-      if (!r.ok) console.log('Supabase yozish xatosi:', r.status, await r.text());
-    } catch (e) {
-      console.log('Supabase yozish xatosi:', e.message);
-    }
+  const ok = await statsStore.save(DB);
+  if (ok) {
+    saveFailures = 0;
+  } else if (remote.enabled && !saveTimer) {
+    // yozilmadi (tarmoq xatosi yoki Supabase hali o'qilmagan): kutib qayta uriniladi
+    saveFailures++;
+    saveTimer = setTimeout(saveNow, Math.min(60000, 5000 * saveFailures));
+    if (saveTimer.unref) saveTimer.unref();
   }
+  return ok;
 }
 
 // --- kuzatish ---
@@ -916,7 +902,7 @@ adminAction('adm_bc_go', async (ctx) => {
   try {
     for (const u of broadcastTargets()) {
       try {
-        await bot.telegram.sendMessage(u.id, text);
+        await lowPriority(() => bot.telegram.sendMessage(u.id, text));
         ok++;
       } catch (e) {
         fail++;
@@ -1895,6 +1881,94 @@ async function finishGame(g) {
   }
 }
 
+// ---------- O'YINLARNI TIKLASH ----------
+// Server qayta ishga tushganda saqlangan o'yinlar xotiraga qaytariladi va bosqich taymerlari qayta ishga tushadi.
+// Server o'chiq turgan vaqt o'yinchilarning aybi emas: bosqichda qolgan vaqt saqlangan paytdagi qoldiq bilan
+// davom etadi (kamida RESUME_MIN_MS), shuning uchun hech kim "karta ochmadi" deb chiqarib yuborilmaydi.
+const RESUME_MIN_MS = 10000;
+function resumeTimer(g, ms, fn) {
+  const id = g.phaseId;
+  clearTimeout(g.timer);
+  g.timer = setTimeout(() => {
+    if (g.phaseId !== id || g.finished) return;
+    Promise.resolve()
+      .then(() => fn(g))
+      .catch((e) => console.log('taymer xatosi:', e && e.message));
+  }, ms);
+  if (g.timer.unref) g.timer.unref();
+}
+
+async function resumeGame(g, savedAt) {
+  if (!g || g.finished || g.phase === 'lobby' || g.phase === 'ended') return;
+  const now = Date.now();
+  const remain = g.deadline ? Math.max(RESUME_MIN_MS, g.deadline - (savedAt || now)) : null;
+  if (g.deadline) g.deadline = now + remain;
+  await say(g.chatId, "♻️ Bot qayta ishga tushdi. O'yin davom etadi, bosqich vaqti qayta hisoblandi.");
+  if (g.finished) return;
+  switch (g.phase) {
+    case 'reveal': {
+      resumeTimer(g, remain == null ? REVEAL_SEC * 1000 : remain, g.revealGrace ? revealKick : revealTimeout);
+      await liveOpen(g);
+      // karta yuborish paytida uzilgan bo'lishi mumkin: hali ochmaganlarga kartani qayta yuboramiz
+      for (const p of alive(g)) {
+        if (g.finished || g.phase !== 'reveal') break;
+        if (!g.roundRevealed.has(p.id) && p.revealed.length < ATTRS.length) await say(p.id, cardText(g, p, true), revealKeyboard(g, p));
+      }
+      if (alive(g).every((x) => g.roundRevealed.has(x.id))) closeSoon(g, endReveal);
+      break;
+    }
+    case 'discuss':
+      resumeTimer(g, remain == null ? DISCUSS1_SEC * 1000 : remain, afterDiscuss);
+      await liveOpen(g);
+      if (g.ready && g.ready.size >= readyNeed(g)) closeSoon(g, afterDiscuss);
+      break;
+    case 'vote':
+      resumeTimer(g, remain == null ? VOTE_SEC * 1000 : remain, endVote);
+      await liveOpen(g);
+      if (g.votes.size >= voters(g).length) closeSoon(g, endVote);
+      break;
+    case 'counting':
+      // ovozlar sanalayotganda uzilgan: ovozlar saqlangan, qaytadan sanaymiz
+      g.phase = 'vote';
+      later(1500, () => endVote(g));
+      break;
+    case 'summary':
+      later(1500, () => (alive(g).length <= g.capacity ? finishGame(g) : startDiscuss(g)));
+      break;
+    case 'between':
+      resumeTimer(g, remain == null ? BETWEEN_SEC * 1000 : remain, startRound);
+      break;
+    default:
+      break;
+  }
+}
+
+// saqlangan o'yinlar ro'yxatini xotiraga qaytaradi (bor kodlar tegilmaydi). Qaytaradi: tiklangan o'yinlar
+function restoreGameList(list, savedAt) {
+  const restored = [];
+  if (savedAt && Date.now() - savedAt > gamePersister.maxAgeMs) return restored; // juda eski nusxa: o'yinchilar allaqachon ketgan
+  for (const s of list || []) {
+    try {
+      if (!s || !s.code || games[s.code]) continue;
+      const g = deserializeGame(s);
+      if (g.finished) continue;
+      games[g.code] = g;
+      const cur = games[chatGame[g.chatId]];
+      if (!cur || cur.finished || (cur.createdAt || 0) <= (g.createdAt || 0)) chatGame[g.chatId] = g.code;
+      restored.push(g);
+    } catch (e) {
+      console.log("O'yinni tiklab bo'lmadi:", e && e.message);
+    }
+  }
+  return restored;
+}
+function restoreAndResume(r) {
+  const list = restoreGameList(r.games, r.savedAt);
+  if (list.length) console.log(`${list.length} ta o'yin tiklandi (${r.source})`);
+  for (const g of list) resumeGame(g, r.savedAt).catch((e) => console.log('tiklash xatosi:', e && e.message));
+  return list;
+}
+
 // ---------- BUYRUQLAR ----------
 const RULES_BTN = "📖 O'yin qoidasi";
 
@@ -2229,10 +2303,36 @@ bot.on('text', async (ctx, next) => {
 bot.catch((err) => console.log('Xato:', err.message));
 
 // ---------- ISHGA TUSHIRISH ----------
-if (require.main === module) {
+// opts.handlers=false: jarayon darajasidagi (SIGTERM, uncaughtException) ishlovchilar o'rnatilmaydi (testlar uchun)
+function startServer(opts) {
+  opts = Object.assign({ handlers: true, exit: (code) => process.exit(code) }, opts);
+  gamePersister.reset(); // tiklash tugamaguncha hech narsa yozilmaydi
   const app = express();
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   app.get('/', (req, res) => res.send('BUNKER bot ishlayapti'));
-  app.listen(process.env.PORT || 3000);
+  app.get('/healthz', (req, res) =>
+    res.json({
+      ok: true,
+      uptimeSec: Math.round(process.uptime()),
+      games: Object.values(games).filter((g) => !g.finished).length,
+      queue: bot.telegram.limiter ? bot.telegram.limiter.stats() : null
+    })
+  );
+  const httpServer = app.listen(process.env.PORT || 3000);
+
+  // Telegram so'rovlari tezlik navbatidan o'tadi (429 dan himoya)
+  try {
+    if (process.env.SEND_QUEUE !== '0') {
+      const q = installSendQueue(bot.telegram, {
+        globalRps: Number(process.env.TG_GLOBAL_RPS || 25),
+        privateGapMs: Number(process.env.TG_PRIVATE_GAP_MS || 1000),
+        groupGapMs: Number(process.env.TG_GROUP_GAP_MS || 1100)
+      });
+      if (!q) console.log('Xabar navbati o\'rnatilmadi (telegram.callApi topilmadi): bot navbatsiz ishlaydi');
+    }
+  } catch (e) {
+    console.log('Xabar navbatini o\'rnatib bo\'lmadi:', e && e.message);
+  }
 
   // Telegram bilan aloqa uzilsa (masalan ECONNRESET), bot o'chib qolmasligi uchun qayta urinadi
   let stopping = false;
@@ -2250,24 +2350,90 @@ if (require.main === module) {
     }
   }
 
-  loadDB()
-    .catch((e) => console.log('loadDB xatosi:', e.message))
-    .then(() => launchWithRetry());
+  // Saqlangan o'yinlarni tiklash. Yangi nusxa ishga tushganda eski nusxa hali o'yinlarni yuritayotgan bo'lishi mumkin
+  // (yangi kod yuklash paytida), shuning uchun Supabase bilan ishlaganda biroz kutamiz: eski nusxa oxirgi holatni
+  // saqlab o'chib bo'lgach o'qiymiz. Shu vaqtgacha kelgan tugma bosishlar kutib turadi (restoreGate).
+  let openGate;
+  restoreGate = new Promise((r) => (openGate = r));
+  async function restoreAll() {
+    try {
+      const delay = Number(process.env.RESTORE_DELAY_SEC || (remote.enabled ? 8 : 0)) * 1000;
+      if (delay) await sleep(delay);
+      const r = await gamePersister.read();
+      if (r) restoreAndResume(r);
+    } catch (e) {
+      console.log("O'yinlarni tiklashda xato:", e && e.message);
+    } finally {
+      gamePersister.markReady();
+      restoreGate = null;
+      openGate();
+    }
+  }
+
+  let restored = Promise.resolve();
+  const ready = loadDB()
+    .catch((e) => console.log('loadDB xatosi:', e && e.message))
+    .then(() => {
+      restored = restoreAll();
+      return launchWithRetry();
+    });
+
+  // o'yinlar holati o'zgarganda 2 soniya ichida saqlanadi; Supabase ulanmay qolgan bo'lsa qayta uriniladi
+  const persistTimer = setInterval(() => gamePersister.tick(false), 2000);
+  if (persistTimer.unref) persistTimer.unref();
+  const retryTimer = setInterval(async () => {
+    try {
+      const r = await gamePersister.retryRemote();
+      if (r) restoreAndResume(r);
+      if (await statsStore.reconcile(DB)) {
+        ensureSettings();
+        applySettings();
+        console.log("Statistika Supabase'dan keyinroq yuklandi");
+      }
+    } catch (e) {
+      console.log('qayta ulanish xatosi:', e && e.message);
+    }
+  }, 20000);
+  if (retryTimer.unref) retryTimer.unref();
+
+  // Render bepul rejasi 15 daqiqa so'rovsiz qolsa uxlatadi. Bot tashqariga ulanib ishlagani uchun uni hech kim uyg'ota olmaydi,
+  // shuning uchun o'z manziliga vaqti-vaqti bilan so'rov yuboriladi. O'chirish: KEEP_ALIVE=0
+  const selfUrl = process.env.SELF_URL || process.env.RENDER_EXTERNAL_URL || '';
+  if (selfUrl && process.env.KEEP_ALIVE !== '0' && typeof fetch === 'function') {
+    const ping = setInterval(() => {
+      fetch(selfUrl.replace(/\/+$/, '') + '/healthz').catch(() => {});
+    }, 10 * 60 * 1000);
+    if (ping.unref) ping.unref();
+  }
+
   // kutilmagan xato butun botni (va barcha o'yinlarni) to'xtatib qo'ymasligi uchun
-  process.on('unhandledRejection', (e) => console.log('Ushlanmagan xato:', e && e.message));
-  process.once('SIGINT', () => {
+  if (opts.handlers) {
+    process.on('unhandledRejection', (e) => console.log('Ushlanmagan xato:', e && e.message));
+    process.on('uncaughtException', (e) => console.log('Kutilmagan xato:', e && e.stack ? e.stack : e));
+  }
+
+  // To'g'ri o'chirish: oxirgi holat saqlanadi (o'yinlar ham), keyin chiqiladi
+  async function shutdown(sig) {
+    if (stopping) return;
     stopping = true;
-    saveNow();
-    bot.stop('SIGINT');
-  });
-  process.once('SIGTERM', () => {
-    stopping = true;
-    saveNow();
-    bot.stop('SIGTERM');
-  });
+    try {
+      await Promise.race([Promise.all([saveNow(), gamePersister.tick(true)]), sleep(8000)]);
+    } catch (e) {}
+    try {
+      bot.stop(sig);
+    } catch (e) {}
+    try {
+      httpServer.close();
+    } catch (e) {}
+    opts.exit(0);
+  }
+  if (opts.handlers) {
+    process.once('SIGINT', () => shutdown('SIGINT'));
+    process.once('SIGTERM', () => shutdown('SIGTERM'));
+  }
 
   // Tugagan eski o'yinlarni tozalash
-  setInterval(() => {
+  const cleanTimer = setInterval(() => {
     const now = Date.now();
     for (const code of Object.keys(games)) {
       const g = games[code];
@@ -2276,6 +2442,11 @@ if (require.main === module) {
       if (g.finished && now - g.createdAt > 3600 * 1000) delete games[code];
     }
   }, 600 * 1000);
-}
+  if (cleanTimer.unref) cleanTimer.unref();
 
-module.exports = { _game: { DISASTERS, ASSET_DIR, OUT_IMAGES, sayPhoto, photoIds, liveRender, startRound, afterDiscuss, startVote, endVote, finishGame, usePower, weightedTally, newFx, POWER_INFO, ATTRS, nothingToReveal, readyNeed, barLine, shuffle, setTimer, fixClashes, makeCard, makeDraws, closeSoon }, _admin: { trackMiddleware, trackUser, trackChat, loadDB, saveNow, getDB: () => DB, viewStats, viewNew, viewActive, viewChats, viewLive, viewBroadcast, viewUsers, viewUser, viewGroups, viewGroup, viewSettings, findUsers, ensureSettings, getSetting, applySettings, SETTING_DEFS, getLimits: () => ({ MIN_PLAYERS, REVEAL_SEC, DISCUSS1_SEC, DISCUSS2_SEC, VOTE_SEC, REVOTE_SEC, BETWEEN_SEC, KICK_GRACE_SEC }) }, bot, games, chatGame, createRoom, joinPlayer, beginGame, revealAttr, castVote, alive, findPlayer };
+  // ready: boshlanish tugadi; restored: saqlangan o'yinlar tiklandi
+  return { ready, restoredPromise: () => restored, shutdown, httpServer };
+}
+if (require.main === module) startServer();
+
+module.exports = { _start: startServer, _game: { DISASTERS, ASSET_DIR, OUT_IMAGES, sayPhoto, photoIds, liveRender, startRound, afterDiscuss, startVote, endVote, finishGame, usePower, weightedTally, newFx, POWER_INFO, ATTRS, nothingToReveal, readyNeed, barLine, shuffle, setTimer, fixClashes, makeCard, makeDraws, closeSoon, resumeGame, restoreGameList, restoreAndResume, gamePersister }, _admin: { trackMiddleware, trackUser, trackChat, loadDB, saveNow, getDB: () => DB, viewStats, viewNew, viewActive, viewChats, viewLive, viewBroadcast, viewUsers, viewUser, viewGroups, viewGroup, viewSettings, findUsers, ensureSettings, getSetting, applySettings, SETTING_DEFS, getLimits: () => ({ MIN_PLAYERS, REVEAL_SEC, DISCUSS1_SEC, DISCUSS2_SEC, VOTE_SEC, REVOTE_SEC, BETWEEN_SEC, KICK_GRACE_SEC }) }, bot, games, chatGame, createRoom, joinPlayer, beginGame, revealAttr, castVote, alive, findPlayer };

@@ -6,7 +6,9 @@ const path = require('path');
 const fs = require('fs');
 
 const ADMIN_ID = 111;
-const DATA_FILE = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'bunker-test-')), 'data.json');
+const TMP_DIR = fs.mkdtempSync(path.join(os.tmpdir(), 'bunker-test-'));
+const DATA_FILE = path.join(TMP_DIR, 'data.json');
+process.env.GAMES_FILE = path.join(TMP_DIR, 'games.json');
 process.env.ADMIN_ID = String(ADMIN_ID);
 process.env.BOT_TOKEN = 'test-token';
 process.env.DATA_FILE = DATA_FILE;
