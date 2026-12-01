@@ -2150,7 +2150,43 @@ bot.command('stop', async (ctx) => {
   ctx.reply('🛑 O\'yin to\'xtatildi. Yangi o\'yin uchun /bunker yozing.');
 });
 
+// Kirish (qoidalar) videosi. Birinchi marta yuklangach Telegram'ning file_id si eslab qolinadi (keyingisi tezroq ketadi).
+const INTRO_VIDEO_PATH = path.join(__dirname, 'assets', 'bunker-intro.mp4');
 let welcomeVideoId = null;
+// true: video yuborildi. false: yuborilmadi (xato bo'lsa ham o'yin va salomlashuv to'xtab qolmaydi).
+async function sendIntroVideo(ctx, caption, keyboard) {
+  const attempts = welcomeVideoId ? [welcomeVideoId, { source: INTRO_VIDEO_PATH }] : [{ source: INTRO_VIDEO_PATH }];
+  for (const video of attempts) {
+    try {
+      const message = await ctx.replyWithVideo(video, { caption, supports_streaming: true, ...keyboard });
+      if (message && message.video && message.video.file_id) welcomeVideoId = message.video.file_id;
+      return true;
+    } catch (error) {
+      if (typeof video === 'string') welcomeVideoId = null; // eskirgan file_id: faylning o'zidan qayta uriniladi
+      console.warn('Welcome video delivery failed:', (error && (error.description || error.message)) || error);
+    }
+  }
+  return false;
+}
+// "Qoidalar videosi shu foydalanuvchiga ko'rsatildi" belgisi (doimiy saqlanadi, server qayta ishga tushsa ham yo'qolmaydi)
+const hasSeenIntro = (from) => !!(from && DB.users[from.id] && DB.users[from.id].introSeen);
+function setIntroSeen(from, value) {
+  const u = from && DB.users[from.id];
+  if (!u) return;
+  if (value) u.introSeen = true;
+  else delete u.introSeen;
+  saveSoon();
+}
+// Foydalanuvchiga video FAQAT BIR MARTA yuboriladi. Belgi yuborishdan OLDIN qo'yiladi (ikki marta tez bosilsa ikki marta ketmasin),
+// yuborilmasa qaytariladi (keyingi safar yana uriniladi).
+async function sendIntroOnce(ctx, caption, keyboard) {
+  if (ctx.chat.type !== 'private' || hasSeenIntro(ctx.from)) return false;
+  setIntroSeen(ctx.from, true);
+  const sent = await sendIntroVideo(ctx, caption, keyboard);
+  if (!sent) setIntroSeen(ctx.from, false);
+  return sent;
+}
+
 bot.start(async (ctx) => {
   const payload = ctx.startPayload || '';
   if (payload === 'rules') return sendRules(ctx);
@@ -2161,15 +2197,10 @@ bot.start(async (ctx) => {
       [Markup.button.callback(RULES_BTN, 'rules_open')]
     ]);
     if (ctx.chat.type === 'private') {
-      try {
-        const video = welcomeVideoId || { source: path.join(__dirname, 'assets', 'bunker-intro.mp4') };
-        const message = await ctx.replyWithVideo(video, { caption, supports_streaming: true, ...keyboard });
-        welcomeVideoId = message.video.file_id;
-      } catch (error) {
-        welcomeVideoId = null;
-        console.warn('Welcome video delivery failed:', error.description || error.message);
-        await ctx.reply(caption, keyboard);
-      }
+      // oddiy /start da video har safar ketadi (eski xatti-harakat); yuborilgan bo'lsa "ko'rgan" deb belgilanadi
+      const sent = await sendIntroVideo(ctx, caption, keyboard);
+      if (sent) setIntroSeen(ctx.from, true);
+      else await ctx.reply(caption, keyboard);
     } else {
       await ctx.reply(caption, keyboard);
     }
@@ -2178,9 +2209,15 @@ bot.start(async (ctx) => {
   }
   const g = games[payload.slice(5)];
   const name = ctx.from.first_name || ctx.from.username || 'O\'yinchi';
-  const r = joinPlayer(g, ctx.from.id, name);
-  await ctx.reply(r.text, htmlKb([backRow(g)]));
+  const r = joinPlayer(g, ctx.from.id, name); // qo'shilish darhol bo'ladi, video uni kutdirmaydi
   if (r.ok) refreshLobby(g);
+  // "Qo'shilish" orqali birinchi marta kirgan o'yinchiga qoidalar videosi (faqat bir marta)
+  await sendIntroOnce(
+    ctx,
+    '📖 BUNKER qoidalari\n\nVideoni oxirigacha ko\'ring, o\'yin shunday o\'ynaladi. Batafsil yozma qoida uchun pastdagi tugmani bosing 👇',
+    Markup.inlineKeyboard([[Markup.button.callback(RULES_BTN, 'rules_open')]])
+  );
+  await ctx.reply(r.text, htmlKb([backRow(g)]));
 });
 
 bot.action(/^start_([A-Z0-9]+)$/, async (ctx) => {

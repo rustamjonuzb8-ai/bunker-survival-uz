@@ -30,7 +30,7 @@ const Markup = {
   }
 };
 
-const world = { chats: {}, sent: [], left: [], edits: [], deleted: [], photos: [], photoFail: false, msgSeq: 100, linkSeq: 0, blocked: new Set(), editFail: null, deleteFail: false };
+const world = { chats: {}, sent: [], left: [], edits: [], deleted: [], photos: [], photoFail: false, videosSent: [], videoFail: false, videoBadId: false, msgSeq: 100, linkSeq: 0, blocked: new Set(), editFail: null, deleteFail: false };
 const apiError = (code, msg) => Object.assign(new Error(msg), { response: { error_code: code, description: msg } });
 
 const telegram = {
@@ -144,6 +144,14 @@ class FakeTelegraf {
       ctx.replies.push({ text, extra });
       return { message_id: ++world.msgSeq };
     };
+    ctx.videos = [];
+    ctx.replyWithVideo = async (video, extra) => {
+      if (world.videoFail) throw apiError(400, 'Bad Request: video send failed');
+      if (world.videoBadId && typeof video === 'string') throw apiError(400, 'Bad Request: wrong file identifier');
+      ctx.videos.push({ video, extra });
+      world.videosSent.push({ to: ctx.chat.id, video, extra });
+      return { message_id: ++world.msgSeq, video: { file_id: 'VID_FILE_ID' } };
+    };
     ctx.editMessageText = async (text, extra) => {
       ctx.edits.push({ text, extra });
     };
@@ -247,6 +255,9 @@ function reset() {
   world.edits.length = 0;
   world.photos.length = 0;
   world.photoFail = false;
+  world.videosSent.length = 0;
+  world.videoFail = false;
+  world.videoBadId = false;
   world.deleted.length = 0;
   world.editFail = null;
   world.deleteFail = false;

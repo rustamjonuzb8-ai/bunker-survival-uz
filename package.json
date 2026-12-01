@@ -4,7 +4,7 @@
   "main": "server.js",
   "scripts": {
     "start": "node server.js",
-    "test": "node --test test/admin.test.js test/game.test.js test/cards.test.js test/power.test.js test/fixes.test.js test/sendqueue.test.js test/persist.test.js test/store.test.js test/startup.test.js test/remote-http.test.js"
+    "test": "node --test test/admin.test.js test/game.test.js test/cards.test.js test/power.test.js test/fixes.test.js test/sendqueue.test.js test/persist.test.js test/store.test.js test/startup.test.js test/remote-http.test.js test/intro.test.js"
   },
   "dependencies": {
     "express": "^4.19.2",
