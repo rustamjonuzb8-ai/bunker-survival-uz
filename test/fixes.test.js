@@ -263,9 +263,35 @@ test('"Almashtirish" imkoniyati mantiqsiz juftlik hosil qilmaydi', async () => {
       P[0].pw = { mech: 'swap', used: false };
       const r = G.usePower(g, P[0].id, key);
       assert.equal(r.ok, true);
-      assert.equal(C.clash(P[0].card), null, `${key}: ${P[0].card[key]}`);
+      // almashtirilgan karta mantiqsiz juftlik hosil qilmasligi kerak (tasodifiy boshlang'ich kartadagi boshqa eski juftlik hisobga olinmaydi)
+      assert.ok(!C.clashes(P[0].card).some((pair) => pair.includes(key)), `${key}: ${P[0].card[key]}`);
     }
   }
+});
+
+test('"Almashtirish": kartada boshqa joyda eski mantiqsiz juftlik bo\'lsa ham ishlaydi va yangisini hosil qilmaydi', async () => {
+  const { g, P } = await startGame(4);
+  g.phase = 'discuss';
+  const arm = C.HEALTH.find((v) => mainOf(v) === "Bir qo'li ishlamaydi");
+  const surgeon = C.JOBS.find((v) => mainOf(v) === 'Jarroh');
+  for (let i = 0; i < 200; i++) {
+    for (const key of ['trait', 'hobby', 'secret', 'baggage']) {
+      P[0].card.health = arm;
+      P[0].card.job = surgeon; // eski juftlik: Jarroh + Bir qo'li ishlamaydi
+      P[0].revealed = [];
+      P[0].pw = { mech: 'swap', used: false };
+      const r = G.usePower(g, P[0].id, key);
+      assert.equal(r.ok, true, `${key}: ${r.text}`);
+      assert.ok(!C.clashes(P[0].card).some((pair) => pair.includes(key)), `${key}: ${P[0].card[key]}`);
+    }
+  }
+  // eski juftlikning o'zini almashtirsa, u ham tuzaladi
+  P[0].card.health = arm;
+  P[0].card.job = surgeon;
+  P[0].revealed = [];
+  P[0].pw = { mech: 'swap', used: false };
+  assert.equal(G.usePower(g, P[0].id, 'job').ok, true);
+  assert.equal(C.clash(P[0].card), null);
 });
 
 // ---------- 7. to'liq partiyalar ----------

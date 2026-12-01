@@ -1707,7 +1707,9 @@ function usePower(g, userId, arg) {
   let swapChoice = null;
   if (mech === 'swap') {
     const cur = p.card[key];
-    const fits = (v) => !clash(Object.assign({}, p.card, { [key]: v }));
+    // faqat ALMASHTIRILAYOTGAN karta mantiqsiz juftlik hosil qilmasligi tekshiriladi; kartaning boshqa joyidagi eski juftlik
+    // (masalan, boshlanishda to'liq tuzatilmagan) bu imkoniyatni to'sib qo'ymasligi kerak
+    const fits = (v) => !clashes(Object.assign({}, p.card, { [key]: v })).some((pair) => pair.includes(key));
     let free = POOLS[key].filter((v) => !g.players.some((q) => q.card[key] === v) && fits(v));
     if (!free.length) free = POOLS[key].filter((v) => v !== cur && fits(v));
     if (!free.length) return { ok: false, text: 'Hozir mos yangi karta topilmadi. Imkoniyatingiz sarflanmadi.' };
