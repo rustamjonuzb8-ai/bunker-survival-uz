@@ -2152,19 +2152,38 @@ bot.command('stop', async (ctx) => {
   ctx.reply('🛑 O\'yin to\'xtatildi. Yangi o\'yin uchun /bunker yozing.');
 });
 
-// Kirish (qoidalar) videosi. Birinchi marta yuklangach Telegram'ning file_id si eslab qolinadi (keyingisi tezroq ketadi).
+// Kirish (qoidalar) videosi. Faylni Render'dan Telegram'ga yuklash tez-tez uzilib qoladi ("socket hang up"), shuning uchun tartib:
+//   1) saqlangan file_id (hech narsa yuklanmaydi; bazada turadi, server qayta yonsa ham yo'qolmaydi);
+//   2) havola: Telegram videoni o'zi shu serverdan olib ketadi;
+//   3) faylning o'zini yuklash (oxirgi chora).
 const INTRO_VIDEO_PATH = path.join(__dirname, 'assets', 'bunker-intro.mp4');
-let welcomeVideoId = null;
+// video almashtirilsa hajmi o'zgaradi va eski file_id ishlatilmaydi
+const INTRO_VIDEO_VERSION = fs.existsSync(INTRO_VIDEO_PATH) ? fs.statSync(INTRO_VIDEO_PATH).size : 0;
+function introVideoUrl() {
+  const base = process.env.SELF_URL || process.env.RENDER_EXTERNAL_URL || '';
+  return base ? `${base.replace(/\/+$/, '')}/intro.mp4?v=${INTRO_VIDEO_VERSION}` : '';
+}
+const savedIntroId = () => (DB.introVideo && DB.introVideo.v === INTRO_VIDEO_VERSION ? DB.introVideo.id : null);
 // true: video yuborildi. false: yuborilmadi (xato bo'lsa ham o'yin va salomlashuv to'xtab qolmaydi).
 async function sendIntroVideo(ctx, caption, keyboard) {
-  const attempts = welcomeVideoId ? [welcomeVideoId, { source: INTRO_VIDEO_PATH }] : [{ source: INTRO_VIDEO_PATH }];
+  const attempts = [savedIntroId(), introVideoUrl(), { source: INTRO_VIDEO_PATH }].filter(Boolean);
   for (const video of attempts) {
     try {
       const message = await ctx.replyWithVideo(video, { caption, supports_streaming: true, ...keyboard });
-      if (message && message.video && message.video.file_id) welcomeVideoId = message.video.file_id;
+      const id = message && message.video && message.video.file_id;
+      if (id && id !== savedIntroId()) {
+        DB.introVideo = { id, v: INTRO_VIDEO_VERSION };
+        saveSoon();
+      }
       return true;
     } catch (error) {
-      if (typeof video === 'string') welcomeVideoId = null; // eskirgan file_id: faylning o'zidan qayta uriniladi
+      // foydalanuvchi botni bloklagan bo'lsa qayta urinishdan foyda yo'q
+      if (error && error.response && error.response.error_code === 403) return false;
+      // Telegram file_id ni rad etsa, u o'chiriladi (oddiy aloqa uzilishida saqlanib qoladi)
+      if (video === savedIntroId() && error && error.response && error.response.error_code === 400) {
+        delete DB.introVideo;
+        saveSoon();
+      }
       console.warn('Welcome video delivery failed:', (error && (error.description || error.message)) || error);
     }
   }
@@ -2200,9 +2219,10 @@ bot.start(async (ctx) => {
     ]);
     if (ctx.chat.type === 'private') {
       // oddiy /start da video har safar ketadi (eski xatti-harakat); yuborilgan bo'lsa "ko'rgan" deb belgilanadi
-      const sent = await sendIntroVideo(ctx, caption, keyboard);
-      if (sent) setIntroSeen(ctx.from, true);
-      else await ctx.reply(caption, keyboard);
+      // video orqada yuboriladi: yuklanish cho'zilsa ham bot boshqa xabarlarga javob berishda davom etadi
+      sendIntroVideo(ctx, caption, keyboard)
+        .then((sent) => (sent ? setIntroSeen(ctx.from, true) : ctx.reply(caption, keyboard)))
+        .catch((e) => console.log('Salomlashuv xatosi:', e && e.message));
     } else {
       await ctx.reply(caption, keyboard);
     }
@@ -2214,11 +2234,11 @@ bot.start(async (ctx) => {
   const r = joinPlayer(g, ctx.from.id, name); // qo'shilish darhol bo'ladi, video uni kutdirmaydi
   if (r.ok) refreshLobby(g);
   // "Qo'shilish" orqali birinchi marta kirgan o'yinchiga qoidalar videosi (faqat bir marta)
-  await sendIntroOnce(
+  sendIntroOnce(
     ctx,
     '📖 BUNKER qoidalari\n\nVideoni oxirigacha ko\'ring, o\'yin shunday o\'ynaladi. Batafsil yozma qoida uchun pastdagi tugmani bosing 👇',
     Markup.inlineKeyboard([[Markup.button.callback(RULES_BTN, 'rules_open')]])
-  );
+  ).catch((e) => console.log('Video xatosi:', e && e.message));
   await ctx.reply(r.text, htmlKb([backRow(g)]));
 });
 
@@ -2349,6 +2369,7 @@ function startServer(opts) {
   const app = express();
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   app.get('/', (req, res) => res.send('BUNKER bot ishlayapti'));
+  app.get('/intro.mp4', (req, res) => res.sendFile(INTRO_VIDEO_PATH));
   app.get('/healthz', (req, res) =>
     res.json({
       ok: true,
