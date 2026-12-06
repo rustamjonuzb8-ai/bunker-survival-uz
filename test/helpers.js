@@ -11,6 +11,7 @@ const DATA_FILE = path.join(TMP_DIR, 'data.json');
 process.env.GAMES_FILE = path.join(TMP_DIR, 'games.json');
 process.env.ADMIN_ID = String(ADMIN_ID);
 process.env.BOT_TOKEN = 'test-token';
+process.env.PHOTOS = '1'; // rasm yuborish kodi ham sinalaveradi (asosiy holatda o'chiq)
 process.env.DATA_FILE = DATA_FILE;
 process.env.BROADCAST_DELAY_MS = '0';
 delete process.env.SUPABASE_URL;

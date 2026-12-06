@@ -1098,10 +1098,11 @@ async function edit(chatId, msgId, text, extra) {
 const ASSET_DIR = path.join(__dirname, 'assets');
 const photoIds = {};
 const PHOTO_CAPTION_MAX = 1000; // Telegram limiti 1024 belgi
-// Rasm bilan yuboradi; rasm bo'lmasa, juda uzun bo'lsa yoki yuborilmasa oddiy matn sifatida yuboradi (o'yin to'xtamaydi)
+// Rasmlar o'chirilgan (yuborilishi tez-tez uzilib, o'yinni kechiktirgan). Qayta yoqish: PHOTOS=1
+// Rasm bilan yuboradi; rasm o'chirilgan bo'lsa, bo'lmasa, juda uzun bo'lsa yoki yuborilmasa oddiy matn sifatida yuboradi (o'yin to'xtamaydi)
 async function sayPhoto(chatId, name, caption, extra) {
   const file = path.join(ASSET_DIR, name + '.jpg');
-  if (caption.length <= PHOTO_CAPTION_MAX && fs.existsSync(file)) {
+  if (process.env.PHOTOS === '1' && caption.length <= PHOTO_CAPTION_MAX && fs.existsSync(file)) {
     let stream = null;
     try {
       let src = photoIds[name];
@@ -1300,6 +1301,8 @@ function liveOpen(g) {
     if (g.finished) return;
     await liveDropNow(g);
     await liveSendNew(g);
+    // yuborilmay qolsa tugmalar yo'qolmasligi uchun yana bir marta urinamiz
+    if (!g.finished && !g.liveMsgId) await liveSendNew(g);
     if (g.finished || !g.liveMsgId) return;
     if (g.ticker) clearInterval(g.ticker);
     g.ticker = setInterval(() => liveRefresh(g), LIVE_TICK_MS);
@@ -1495,10 +1498,9 @@ async function startReveal(g) {
   if (!need.length) return endReveal(g);
   setTimer(g, REVEAL_SEC, revealTimeout);
   await liveOpen(g);
-  for (const p of need) {
-    if (g.finished || g.phase !== 'reveal') break; // vaqt tugab bo'lgan bo'lsa eskirgan karta yubormaymiz
-    await say(p.id, cardText(g, p, true), revealKeyboard(g, p));
-  }
+  if (g.finished || g.phase !== 'reveal') return; // vaqt tugab bo'lgan bo'lsa eskirgan karta yubormaymiz
+  // kartalar birga navbatga qo'yiladi: bitta o'yinchiga sekin yuborilsa, qolganlar kutib turmaydi
+  await Promise.all(need.map((p) => say(p.id, cardText(g, p, true), revealKeyboard(g, p))));
 }
 
 // Xususiyat ochish: natija { ok, text }
@@ -2362,10 +2364,20 @@ bot.on('text', async (ctx, next) => {
 bot.catch((err) => console.log('Xato:', err.message));
 
 // ---------- ISHGA TUSHIRISH ----------
+// Telegraf bir to'plam xabarlar to'liq bajarilmaguncha yangilarini olmaydi. Uzun ish (o'yinni boshlash,
+// ko'p xabar yuborish) hamma guruhlarda tugmalarni qotirib qo'ymasligi uchun ishlov berish orqada davom etadi.
+function detachUpdates(b) {
+  const handle = b.handleUpdate.bind(b);
+  b.handleUpdate = (...args) => {
+    handle(...args).catch((e) => console.log('update xatosi:', e && e.message));
+    return Promise.resolve();
+  };
+}
 // opts.handlers=false: jarayon darajasidagi (SIGTERM, uncaughtException) ishlovchilar o'rnatilmaydi (testlar uchun)
 function startServer(opts) {
   opts = Object.assign({ handlers: true, exit: (code) => process.exit(code) }, opts);
   gamePersister.reset(); // tiklash tugamaguncha hech narsa yozilmaydi
+  if (opts.handlers) detachUpdates(bot);
   const app = express();
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   app.get('/', (req, res) => res.send('BUNKER bot ishlayapti'));
@@ -2509,4 +2521,4 @@ function startServer(opts) {
 }
 if (require.main === module) startServer();
 
-module.exports = { _start: startServer, _game: { DISASTERS, ASSET_DIR, OUT_IMAGES, sayPhoto, photoIds, liveRender, startRound, afterDiscuss, startVote, endVote, finishGame, usePower, weightedTally, newFx, POWER_INFO, ATTRS, nothingToReveal, readyNeed, barLine, shuffle, setTimer, fixClashes, makeCard, makeDraws, closeSoon, resumeGame, restoreGameList, restoreAndResume, gamePersister }, _admin: { trackMiddleware, trackUser, trackChat, loadDB, saveNow, getDB: () => DB, viewStats, viewNew, viewActive, viewChats, viewLive, viewBroadcast, viewUsers, viewUser, viewGroups, viewGroup, viewSettings, findUsers, ensureSettings, getSetting, applySettings, SETTING_DEFS, getLimits: () => ({ MIN_PLAYERS, REVEAL_SEC, DISCUSS1_SEC, DISCUSS2_SEC, VOTE_SEC, REVOTE_SEC, BETWEEN_SEC, KICK_GRACE_SEC }) }, bot, games, chatGame, createRoom, joinPlayer, beginGame, revealAttr, castVote, alive, findPlayer };
+module.exports = { _start: startServer, _detachUpdates: detachUpdates, _game: { DISASTERS, ASSET_DIR, OUT_IMAGES, sayPhoto, photoIds, liveRender, startRound, afterDiscuss, startVote, endVote, finishGame, usePower, weightedTally, newFx, POWER_INFO, ATTRS, nothingToReveal, readyNeed, barLine, shuffle, setTimer, fixClashes, makeCard, makeDraws, closeSoon, resumeGame, restoreGameList, restoreAndResume, gamePersister }, _admin: { trackMiddleware, trackUser, trackChat, loadDB, saveNow, getDB: () => DB, viewStats, viewNew, viewActive, viewChats, viewLive, viewBroadcast, viewUsers, viewUser, viewGroups, viewGroup, viewSettings, findUsers, ensureSettings, getSetting, applySettings, SETTING_DEFS, getLimits: () => ({ MIN_PLAYERS, REVEAL_SEC, DISCUSS1_SEC, DISCUSS2_SEC, VOTE_SEC, REVOTE_SEC, BETWEEN_SEC, KICK_GRACE_SEC }) }, bot, games, chatGame, createRoom, joinPlayer, beginGame, revealAttr, castVote, alive, findPlayer };

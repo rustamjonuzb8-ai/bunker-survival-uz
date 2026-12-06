@@ -139,6 +139,30 @@ function createLimiter(opts) {
   };
 }
 
+// Javob juda kechiksa kutish to'xtatiladi: bitta osilib qolgan so'rov o'yinni ushlab turmasin.
+// So'rovning o'zi bekor qilinmaydi (keyinroq yetib borishi mumkin), shuning uchun qayta yuborilmaydi.
+// Sekin va xatoli so'rovlar logga yoziladi: qaysi metod necha soniya olgani ko'rinadi.
+function timed(method, ms, slowMs, run) {
+  const started = Date.now();
+  const secs = () => ((Date.now() - started) / 1000).toFixed(1);
+  let t = null;
+  const limit = new Promise((_, reject) => {
+    t = setTimeout(() => reject(new Error(`${method}: ${ms / 1000} soniyada javob kelmadi`)), ms);
+  });
+  return Promise.race([Promise.resolve().then(run), limit]).then(
+    (r) => {
+      clearTimeout(t);
+      if (Date.now() - started >= slowMs) console.log(`sekin so'rov: ${method} ${secs()} s`);
+      return r;
+    },
+    (e) => {
+      clearTimeout(t);
+      console.log(`so'rov xatosi: ${method} ${secs()} s`);
+      throw e;
+    }
+  );
+}
+
 // payload ichida fayl oqimi (ReadStream) bormi? Bunday so'rovni 429 dan keyin qayta yuborib bo'lmaydi
 function hasStream(payload) {
   if (!payload || typeof payload !== 'object') return false;
@@ -150,10 +174,15 @@ function install(telegram, opts) {
   if (!telegram || typeof telegram.callApi !== 'function') return null; // kutilmagan tuzilma: navbatsiz ishlayveradi
   const limiter = createLimiter(opts);
   const orig = telegram.callApi.bind(telegram);
+  const o = Object.assign({ timeoutMs: 8000, uploadTimeoutMs: 60000, slowMs: 3000 }, opts || {});
   telegram.callApi = function (method, payload, extra) {
     if (!THROTTLED.has(method)) return orig(method, payload, extra);
     const chatId = payload && payload.chat_id != null ? payload.chat_id : null;
-    return limiter.enqueue(chatId, () => orig(method, payload, extra), hasStream(payload));
+    const stream = hasStream(payload);
+    // video va fayl yuklash uzoqroq davom etadi
+    const ms = stream || method === 'sendVideo' || method === 'sendDocument' ? o.uploadTimeoutMs : o.timeoutMs;
+    // vaqt navbatda turgan paytdan emas, so'rov haqiqatan yuborilgandan boshlab hisoblanadi
+    return limiter.enqueue(chatId, () => timed(method, ms, o.slowMs, () => orig(method, payload, extra)), stream);
   };
   telegram.limiter = limiter;
   return limiter;
