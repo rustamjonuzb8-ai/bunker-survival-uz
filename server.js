@@ -1044,6 +1044,15 @@ function fixClashes(players) {
 }
 const attrLine = (card, a) => `${a.icon} ${a.label}: ${card[a.key]}`;
 
+// Ism xabarda o'qishga qulay bo'lishi uchun: bezakli shrift harflari (𝘾𝙡𝙖𝙨𝙨𝙞𝙘) oddiy harfga o'tadi,
+// ortiqcha bo'shliq olib tashlanadi, juda uzun ism qisqartiriladi. O'yinchining haqiqiy ismi o'zgarmaydi.
+function shortName(s, max) {
+  const limit = max || 18;
+  const t = String(s == null ? '' : s).normalize('NFKC').replace(/\s+/g, ' ').trim() || 'Nomalum';
+  const chars = Array.from(t);
+  return chars.length > limit ? chars.slice(0, limit - 1).join('').trimEnd() + '…' : t;
+}
+
 function makeCard(draws) {
   const d = draws || makeDraws();
   const age = d.age();
@@ -1078,10 +1087,21 @@ async function say(chatId, text, extra) {
   parts.push(rest);
   let last = null;
   for (let i = 0; i < parts.length; i++) {
+    // bo'laklarga bo'linsa ham HTML belgilash hamma bo'lakda ishlashi kerak (aks holda <b> yozuvi ko'rinib qoladi)
+    const partExtra = i === parts.length - 1 ? extra : extra && extra.parse_mode ? { parse_mode: extra.parse_mode, disable_web_page_preview: true } : undefined;
     try {
-      last = await bot.telegram.sendMessage(chatId, parts[i], i === parts.length - 1 ? extra : undefined);
+      last = await bot.telegram.sendMessage(chatId, parts[i], partExtra);
     } catch (e) {
       console.log('send xato:', e.message);
+      // HTML belgilash Telegram'ga yoqmasa xabar yo'qolmasin: belgilarsiz oddiy matn qilib qayta yuboriladi
+      if (partExtra && partExtra.parse_mode && /parse entities|can't find end/i.test(String((e && e.message) || ''))) {
+        const plain = parts[i].replace(/<[^>]+>/g, '').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
+        try {
+          last = await bot.telegram.sendMessage(chatId, plain);
+        } catch (e2) {
+          console.log('send xato (oddiy matn):', e2.message);
+        }
+      }
     }
   }
   return last;
@@ -1667,16 +1687,19 @@ function weightedTally(g) {
 }
 
 // Raund natijasida ishlatilgan ta'sirlar ro'yxati (hamma ko'radi)
-function fxSummary(g) {
+// html=true bo'lsa matn HTML ko'rinishida (ismlar xavfsiz yoziladi, sarlavha qalin)
+function fxSummary(g, html) {
+  const nm = (s) => (html ? `<b>${esc(shortName(s))}</b>` : s);
   const lines = g.fx.log
     .filter((e) => ['dbl', 'shield', 'veto', 'mark'].includes(e.mech))
     .map((e) => {
-      if (e.mech === 'dbl') return `⚖️ ${e.who} imkoniyatini ishlatdi: ovozi 2 ta sanaldi`;
-      if (e.mech === 'shield') return `🛡 ${e.who} imkoniyatini ishlatdi: bu raundda himoyalangan`;
-      if (e.mech === 'veto') return `🚫 ${e.who} imkoniyatini ishlatdi: ${e.target} ning ovozi sanalmadi`;
+      if (e.mech === 'dbl') return `⚖️ ${nm(e.who)} imkoniyatini ishlatdi: ovozi 2 ta sanaldi`;
+      if (e.mech === 'shield') return `🛡 ${nm(e.who)} imkoniyatini ishlatdi: bu raundda himoyalangan`;
+      if (e.mech === 'veto') return `🚫 ${nm(e.who)} imkoniyatini ishlatdi: ${nm(e.target)} ning ovozi sanalmadi`;
       return `🎯 Bitta qo'shimcha ovoz qo'shildi (kim va kimga ekani sir)`; // anonim: kartada "hech kim sezmaydi"
     });
-  return lines.length ? `⚡ Bu raundda ishlatilgan imkoniyatlar:\n${lines.join('\n')}\n\n` : '';
+  const title = html ? '⚡ <b>Bu raundda ishlatilgan imkoniyatlar:</b>' : '⚡ Bu raundda ishlatilgan imkoniyatlar:';
+  return lines.length ? `${title}\n${lines.join('\n')}\n\n` : '';
 }
 
 // Imkoniyatni ishlatish: natija { ok, text, group? }. Hech qanday kutish (await) yo'q: holat bir lahzada o'zgaradi.
@@ -1811,29 +1834,54 @@ async function endVote(g) {
   }
 
   const base = wasRevote && g.firstTally ? g.firstTally : tally;
-  let results = alive(g).map((p) => `${p.name}: ${base.get(p.id) || 0} ovoz`).join('\n');
+  // Ovoz olganlar ko'pdan kamga; ovoz olmaganlar bitta qatorda (o'qish oson bo'lishi uchun)
+  const voteBlock = (list, counts) => {
+    const got = list.filter((p) => (counts.get(p.id) || 0) > 0).sort((a, b) => (counts.get(b.id) || 0) - (counts.get(a.id) || 0));
+    const none = list.filter((p) => !((counts.get(p.id) || 0) > 0));
+    const rows = got.map((p) => {
+      const n = counts.get(p.id) || 0;
+      return p.id === out.id ? `🔴 <b>${esc(shortName(p.name))}</b> — <b>${n} ovoz</b>` : `▫️ ${esc(shortName(p.name))} — ${n} ovoz`;
+    });
+    if (got.length && none.length) rows.push('', `Ovoz olmaganlar: ${none.map((p) => esc(shortName(p.name))).join(', ')}`);
+    return rows.join('\n');
+  };
+  let results = voteBlock(alive(g), base);
   if (wasRevote) {
-    results += '\n\nQayta ovoz:\n' + g.voteCandidates.map((p) => `${p.name}: ${tally.get(p.id) || 0} ovoz`).join('\n');
+    results += `${results ? '\n\n' : ''}<b>Qayta ovoz:</b>\n` + voteBlock(g.voteCandidates, tally);
   }
   newPhase(g, 'between');
   out.alive = false;
   g.eliminated.push(out);
-  const fxText = fxSummary(g);
+  const fxText = fxSummary(g, true);
   g.fx = newFx();
 
-  const fullCard = ATTRS.map((a) => attrLine(out.card, a)).join('\n');
+  // Karta: qalin sarlavha, izoh alohida qatorda kursivda (ochish xabaridagi karta bilan bir xil)
+  const fullCard = ATTRS.map((a) => {
+    const { main, hint } = splitHint(out.card[a.key]);
+    return `${a.icon} <b>${a.label}:</b> ${esc(main)}` + (hint ? `\n      <i>${esc(hint)}</i>` : '');
+  }).join('\n');
   const last = alive(g).length <= g.capacity;
-  const head = `📊 OVOZ NATIJASI\n\n${results}\n${note ? '\n' + note + '\n' : ''}\n☠️ BUNKERDAN HAYDALDI: ${out.name}`;
-  const tail = `${fxText}🪪 Uning to'liq kartasi:\n${fullCard}` + (last ? '' : `\n\n⏳ Keyingi raund ${BETWEEN_SEC} soniyadan keyin boshlanadi...`);
+  const outName = esc(shortName(out.name));
+  const head =
+    `📊 <b>OVOZ NATIJASI</b>\n\n${results ? results + '\n\n' : ''}` +
+    `${note ? '<i>' + esc(note) + '</i>\n\n' : ''}` +
+    `☠️ <b>BUNKERDAN HAYDALDI: ${outName}</b>`;
+  const tail =
+    `${fxText}🪪 <b>Uning to'liq kartasi:</b>\n━━━━━━━━━━━━━━\n${fullCard}\n━━━━━━━━━━━━━━` +
+    (last ? '' : `\n\n⏳ Keyingi raund ${BETWEEN_SEC} soniyadan keyin boshlanadi...`);
   const img = `out_${Math.floor(Math.random() * OUT_IMAGES)}`;
-  if (head.length <= PHOTO_CAPTION_MAX) {
+  const HTML = { parse_mode: 'HTML' };
+  if (process.env.PHOTOS !== '1') {
+    // rasm o'chiq: natija va karta BITTA xabarda (chat kam to'lib, bot yengil ishlaydi)
+    await say(g.chatId, `${head}\n\n${tail}`, HTML);
+  } else if (head.length <= PHOTO_CAPTION_MAX) {
     // rasm ostida natija, keyingi xabarda haydalganning kartasi
-    await sayPhoto(g.chatId, img, head);
-    await say(g.chatId, tail);
+    await sayPhoto(g.chatId, img, head, HTML);
+    await say(g.chatId, tail, HTML);
   } else {
     // natija rasm ostiga sig'masa (ko'p o'yinchi): rasm qisqa, natija alohida xabarda
-    await sayPhoto(g.chatId, img, `☠️ BUNKERDAN HAYDALDI: ${out.name}`);
-    await say(g.chatId, `${head}\n\n${tail}`);
+    await sayPhoto(g.chatId, img, `☠️ BUNKERDAN HAYDALDI: ${outName}`, HTML);
+    await say(g.chatId, `${head}\n\n${tail}`, HTML);
   }
   await say(out.id, '☠️ Siz bunkerdan haydaldingiz. Guruhda o\'yinni kuzatishda davom eting.');
 
@@ -2521,4 +2569,4 @@ function startServer(opts) {
 }
 if (require.main === module) startServer();
 
-module.exports = { _start: startServer, _detachUpdates: detachUpdates, _game: { DISASTERS, ASSET_DIR, OUT_IMAGES, sayPhoto, photoIds, liveRender, startRound, afterDiscuss, startVote, endVote, finishGame, usePower, weightedTally, newFx, POWER_INFO, ATTRS, nothingToReveal, readyNeed, barLine, shuffle, setTimer, fixClashes, makeCard, makeDraws, closeSoon, resumeGame, restoreGameList, restoreAndResume, gamePersister }, _admin: { trackMiddleware, trackUser, trackChat, loadDB, saveNow, getDB: () => DB, viewStats, viewNew, viewActive, viewChats, viewLive, viewBroadcast, viewUsers, viewUser, viewGroups, viewGroup, viewSettings, findUsers, ensureSettings, getSetting, applySettings, SETTING_DEFS, getLimits: () => ({ MIN_PLAYERS, REVEAL_SEC, DISCUSS1_SEC, DISCUSS2_SEC, VOTE_SEC, REVOTE_SEC, BETWEEN_SEC, KICK_GRACE_SEC }) }, bot, games, chatGame, createRoom, joinPlayer, beginGame, revealAttr, castVote, alive, findPlayer };
+module.exports = { _start: startServer, _detachUpdates: detachUpdates, _game: { shortName, DISASTERS, ASSET_DIR, OUT_IMAGES, sayPhoto, photoIds, liveRender, startRound, afterDiscuss, startVote, endVote, finishGame, usePower, weightedTally, newFx, POWER_INFO, ATTRS, nothingToReveal, readyNeed, barLine, shuffle, setTimer, fixClashes, makeCard, makeDraws, closeSoon, resumeGame, restoreGameList, restoreAndResume, gamePersister }, _admin: { trackMiddleware, trackUser, trackChat, loadDB, saveNow, getDB: () => DB, viewStats, viewNew, viewActive, viewChats, viewLive, viewBroadcast, viewUsers, viewUser, viewGroups, viewGroup, viewSettings, findUsers, ensureSettings, getSetting, applySettings, SETTING_DEFS, getLimits: () => ({ MIN_PLAYERS, REVEAL_SEC, DISCUSS1_SEC, DISCUSS2_SEC, VOTE_SEC, REVOTE_SEC, BETWEEN_SEC, KICK_GRACE_SEC }) }, bot, games, chatGame, createRoom, joinPlayer, beginGame, revealAttr, castVote, alive, findPlayer };

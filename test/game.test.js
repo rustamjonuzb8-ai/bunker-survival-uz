@@ -257,7 +257,9 @@ test('teng ovoz: qayta ovoz, keyin ko\'p ovoz olgan haydaladi; hisoblar to\'g\'r
   assert.equal(g.eliminated.length, 1);
   assert.equal(g.eliminated[0].id, p1.id);
   const res = findGroup(/OVOZ NATIJASI/);
-  assert.match(res, /P1: 2 ovoz/); // birinchi ovoz hisobi ko'rsatiladi
+  assert.match(res, /P1<\/b> — <b>2 ovoz/); // birinchi ovoz hisobi ko'rsatiladi
+  assert.match(res, /Ovoz olmaganlar: P3, P4/); // ovoz olmaganlar bitta qatorda
+  assert.match(res, /Qayta ovoz:[\s\S]*P1<\/b> — <b>3 ovoz/);
   assert.match(res, /BUNKERDAN HAYDALDI: P1/);
   assert.ok(findGroup(/Keyingi raund 4 soniyadan/));
   assert.equal(g.players[0].votesAgainst, 2); // faqat birinchi ovoz hisoblanadi
@@ -522,7 +524,7 @@ test('haydalganda rasm ostida natija, keyingi xabarda karta; oxirida g\'alaba ra
   assert.doesNotMatch(lastCard.text, /Keyingi raund/);
 });
 
-test('natija rasm ostiga sig\'masa (juda uzun ismlar): rasm qisqa, natija alohida xabarda', async () => {
+test('juda uzun ismlar xabarda qisqartiriladi va natija rasm ostiga sig\'adi', async () => {
   const { g, users } = await startGame(4);
   g.players.forEach((p, i) => (p.name = String.fromCharCode(65 + i).repeat(400)));
   g.step = 2;
@@ -531,10 +533,79 @@ test('natija rasm ostiga sig\'masa (juda uzun ismlar): rasm qisqa, natija alohid
   for (const u of users.slice(0, 3)) await vote(g, u, users[3]);
   await vote(g, users[3], users[0]);
   await advance(500);
+  const photo = world.photos.find((x) => /OVOZ NATIJASI/.test(x.caption || ''));
+  assert.ok(photo, 'natija rasm ostida');
+  assert.ok(photo.caption.length <= 1000);
+  assert.match(photo.caption, /D{17}…/); // ism 18 belgigacha qisqargan
+  assert.doesNotMatch(photo.caption, /D{30}/);
+});
+
+test('bezakli shrift ismlar oddiy harfga o\'tadi, HTML belgilar xavfsiz', async () => {
+  assert.equal(G.shortName('𝘾𝙡𝙖𝙨𝙨𝙞𝙘 · 𝙍𝙖𝙝𝙢𝙖𝙩'), 'Classic · Rahmat');
+  assert.equal(G.shortName('  Ali   Vali  '), 'Ali Vali');
+  assert.equal(G.shortName(''), 'Nomalum');
+  assert.equal(G.shortName('x'.repeat(40)).length, 18);
+  const { g, users } = await startGame(4);
+  g.players[3].name = '<b>Hack</b>&co';
+  g.step = 2;
+  g.phase = 'discuss';
+  await G.startVote(g);
+  for (const u of users.slice(0, 3)) await vote(g, u, users[3]);
+  await vote(g, users[3], users[0]);
+  await advance(500);
+  const res = findGroup(/OVOZ NATIJASI/);
+  assert.match(res, /&lt;b&gt;Hack&lt;\/b&gt;&amp;co/);
+  assert.doesNotMatch(res, /<b>Hack/);
+});
+
+test('natija juda ko\'p o\'yinchida rasm ostiga sig\'masa: rasm qisqa, natija alohida xabarda', async () => {
+  A.ensureSettings().values.maxPlayers = 30;
+  A.applySettings();
+  const { g, users } = await startGame(30);
+  g.players.forEach((p, i) => (p.name = 'Oyinchi_nomi_' + String(i).padStart(2, '0') + 'xxy'));
+  g.step = 2;
+  g.phase = 'discuss';
+  await G.startVote(g);
+  // foydalanuvchi 0 eng ko'p ovoz oladi (2), qolgan ko'pchilik bittadan: teng bo'lish yo'q, natija uzun chiqadi
+  await vote(g, users[0], users[1]);
+  await vote(g, users[1], users[0]);
+  await vote(g, users[2], users[0]);
+  for (let i = 3; i < 30; i++) await vote(g, users[i], users[i - 1]);
+  await advance(500);
   const photo = world.photos.find((x) => /BUNKERDAN HAYDALDI/.test(x.caption || '') && !/OVOZ NATIJASI/.test(x.caption));
   assert.ok(photo, 'qisqa sarlavhali rasm');
   assert.ok(photo.caption.length <= 1000);
   assert.ok(groupMsgs().some((m) => /OVOZ NATIJASI/.test(m.text)), 'natija alohida xabarda');
+});
+
+test('HTML belgilash rad etilsa natija yo\'qolmaydi: oddiy matn bo\'lib yuboriladi', async () => {
+  const { g, users } = await startGame(4);
+  const orig = server.bot.telegram.sendMessage;
+  const photosWas = process.env.PHOTOS;
+  process.env.PHOTOS = '0'; // rasm o'chiq: natija oddiy xabar bo'lib ketadi
+  let failed = 0;
+  server.bot.telegram.sendMessage = function (id, text, extra) {
+    if (extra && extra.parse_mode === 'HTML' && /OVOZ NATIJASI/.test(text)) {
+      failed++;
+      throw new Error("Bad Request: can't parse entities: Can't find end of the entity");
+    }
+    return orig.apply(this, arguments);
+  };
+  try {
+    g.step = 2;
+    g.phase = 'discuss';
+    await G.startVote(g);
+    for (const u of users.slice(0, 3)) await vote(g, u, users[3]);
+    await vote(g, users[3], users[0]);
+    await advance(500);
+  } finally {
+    server.bot.telegram.sendMessage = orig;
+    process.env.PHOTOS = photosWas;
+  }
+  assert.ok(failed >= 1);
+  const plain = groupMsgs().find((m) => /OVOZ NATIJASI/.test(m.text) && !/<b>/.test(m.text));
+  assert.ok(plain, 'oddiy matn sifatida yetib keldi');
+  assert.match(plain.text, /BUNKERDAN HAYDALDI: P4/);
 });
 
 test('rasm yuborilmasa o\'yin to\'xtamaydi: matn sifatida chiqadi', async () => {
