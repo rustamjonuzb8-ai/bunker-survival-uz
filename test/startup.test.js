@@ -139,3 +139,56 @@ test('ikki marta shutdown chaqirilsa, bir marta chiqiladi', async () => {
   await Promise.all([app.shutdown('SIGTERM'), app.shutdown('SIGINT')]);
   assert.equal(n, 1);
 });
+
+test('qayta ulanishda ham Telegram navbati saqlanadi, uzilish holatda ko‘rinadi', async () => {
+  const { bot } = server;
+  const old = bot.launch;
+  const orig = bot.telegram.callApi;
+  let failed = false;
+  const flags = [];
+  bot.telegram.callApi = async () => {
+    if (failed) throw new Error('offline');
+    return [];
+  };
+  bot.launch = async opts => {
+    flags.push(opts.dropPendingUpdates);
+    if (flags.length === 1) throw new Error('offline');
+  };
+  const app = server._start({ handlers: false, exit() {} });
+  try {
+    await H.flush();
+    await advance(3000);
+    await app.ready;
+    assert.deepEqual(flags, [false, false]);
+    const poll = () => bot.telegram.callApi('getUpdates', {timeout: 50});
+    assert.equal(app.status().ok, false);
+    await poll();
+    assert.equal(app.status().ok, true);
+    failed = true;
+    await assert.rejects(poll(), /offline/);
+    assert.equal(app.status().ok, false);
+    failed = false;
+    await poll();
+    assert.equal(app.status().ok, true);
+    test.mock.timers.tick(121000);
+    assert.equal(app.status().ok, false);
+  } finally {
+    await app.shutdown('SIGTERM');
+    bot.launch = old;
+    bot.telegram.callApi = orig;
+  }
+});
+
+test('yopilishdan oldin boshlangan buyruqni kutish mumkin', async () => {
+  let finish;
+  const b = {handleUpdate: () => new Promise(r => { finish = r; })};
+  const drain = server._detachUpdates(b);
+  await b.handleUpdate({});
+  let done = false;
+  const waiting = drain().then(() => { done = true; });
+  await H.flush();
+  assert.equal(done, false);
+  finish();
+  await waiting;
+  assert.equal(done, true);
+});

@@ -31,7 +31,7 @@ const Markup = {
   }
 };
 
-const world = { chats: {}, sent: [], left: [], edits: [], deleted: [], photos: [], photoFail: false, videosSent: [], videoFail: false, videoBadId: false, msgSeq: 100, linkSeq: 0, blocked: new Set(), editFail: null, deleteFail: false };
+const world = { chats: {}, sent: [], left: [], edits: [], deleted: [], retired: [], photos: [], photoFail: false, videosSent: [], videoFail: false, videoBadId: false, msgSeq: 100, linkSeq: 0, blocked: new Set(), editFail: null, deleteFail: false };
 const apiError = (code, msg) => Object.assign(new Error(msg), { response: { error_code: code, description: msg } });
 
 const telegram = {
@@ -51,6 +51,10 @@ const telegram = {
   },
   async editMessageText(chatId, msgId, inline, text, extra) {
     world.edits.push({ chatId, msgId, text, extra });
+    if (world.editFail) throw world.editFail;
+  },
+  async editMessageReplyMarkup(chatId, msgId, inline, markup) {
+    world.retired.push({ chatId, msgId, markup });
     if (world.editFail) throw world.editFail;
   },
   async deleteMessage(chatId, msgId) {
@@ -147,6 +151,7 @@ class FakeTelegraf {
     };
     ctx.videos = [];
     ctx.replyWithVideo = async (video, extra) => {
+      if (world.videoWait) await world.videoWait;
       if (world.videoFail) throw apiError(400, 'Bad Request: video send failed');
       if (world.videoBadId && typeof video === 'string') throw apiError(400, 'Bad Request: wrong file identifier');
       ctx.videos.push({ video, extra });
@@ -259,7 +264,7 @@ function reset() {
   world.videosSent.length = 0;
   world.videoFail = false;
   world.videoBadId = false;
-  world.deleted.length = 0;
+  world.deleted.length = world.retired.length = 0;
   world.editFail = null;
   world.deleteFail = false;
   world.linkSeq = 0;

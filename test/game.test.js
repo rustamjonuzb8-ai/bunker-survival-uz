@@ -80,7 +80,7 @@ test('hech kim hech narsa qilmasa ham o\'yin o\'zi tugaydi; vaqt hisobi to\'g\'r
   assert.equal(A.getDB().gamesFinished, 1);
 });
 
-test('jonli xabar: har bosqichda bittadan, eskisi o\'chiriladi, doimiy xabarlar qoladi', async () => {
+test('jonli xabar: har bosqichda bittadan, eskisi saqlanadi, doimiy xabarlar qoladi', async () => {
   noKick();
   const { g } = await startGame(4);
   assert.equal(liveMsgs().length, 1);
@@ -89,12 +89,12 @@ test('jonli xabar: har bosqichda bittadan, eskisi o\'chiriladi, doimiy xabarlar 
   assert.ok(H.buttonsOf(liveMsgs()[0]).some((b) => b.url === 'https://t.me/Bunkeruz1_bot'));
   await advance(60000); // ochish vaqti tugadi -> summary + muhokama
   assert.equal(g.phase, 'discuss');
-  assert.ok(world.deleted.some((d) => d.msgId === first), 'eski jonli xabar o\'chirilishi kerak');
+  assert.ok(world.retired.some((d) => d.msgId === first), 'eski jonli xabar tugmalari yopilishi kerak');
   assert.equal(liveMsgs().length, 2);
   assert.notEqual(g.liveMsgId, first);
   assert.ok(groupMsgs().some((m) => /RAUND 1 \(1-karta\) HOLATI/.test(m.text)), 'holat doimiy xabar sifatida qoladi');
-  // jonli xabar bir vaqtning o'zida faqat bitta (o'chirilmaganlar soni)
-  const alive = liveMsgs().filter((m) => !world.deleted.some((d) => d.msgId === m.mid));
+  // jonli xabar bir vaqtning o'zida faqat bitta (faol tugmalar)
+  const alive = liveMsgs().filter((m) => !world.retired.some((d) => d.msgId === m.mid));
   assert.equal(alive.length, 1);
 });
 
@@ -281,7 +281,7 @@ test('hech kim ovoz bermasa: tasodif bilan haydaladi va sababi to\'g\'ri yozilad
   assert.doesNotMatch(res, /Qayta ovozda/);
 });
 
-test('ovoz berilgach vaqt kutilmaydi; haydalganda jonli xabar olib tashlanadi', async () => {
+test('ovoz berilgach vaqt kutilmaydi; haydalganda jonli xabar saqlanadi', async () => {
   const { g, users } = await startGame(4);
   g.step = 2;
   g.phase = 'discuss';
@@ -290,7 +290,7 @@ test('ovoz berilgach vaqt kutilmaydi; haydalganda jonli xabar olib tashlanadi', 
   for (const u of users) await vote(g, u, users.find((x) => x !== u));
   await advance(500);
   assert.ok(g.eliminated.length >= 1 || g.revote, 'natija chiqishi kerak');
-  assert.ok(world.deleted.some((d) => d.msgId === live), 'ovoz xabari o\'chirilishi kerak');
+  assert.ok(world.retired.some((d) => d.msgId === live), 'ovoz xabari tugmalari yopilishi kerak');
 });
 
 // ---------- oxirgi raundlar ----------
@@ -348,24 +348,24 @@ test('davom etayotgan o\'yin boshqa odamning /bunker buyrug\'idan o\'chib ketmay
   assert.equal(server.games[server.chatGame[CHAT]], g);
 });
 
-test('ochiq xonada /bunker: xona qayta chiqariladi, o\'yinchilar saqlanadi, eskisi o\'chiriladi', async () => {
+test('ochiq xonada /bunker: xona qayta chiqariladi, o\'yinchilar saqlanadi, eskisi saqlanadi', async () => {
   const { g } = await newGame(3);
   const oldMsg = g.msgId;
   const ctx = await H.say(H.user(8888, 'Qiziquvchi'), '/bunker', group());
   assert.equal(server.games[server.chatGame[CHAT]], g);
   assert.equal(g.players.length, 3);
   assert.notEqual(g.msgId, oldMsg);
-  assert.ok(world.deleted.some((d) => d.msgId === oldMsg));
+  assert.ok(world.retired.some((d) => d.msgId === oldMsg));
   assert.match(ctx.replies[0].text, new RegExp(g.code));
 });
 
-test('/stop: o\'yin to\'xtaydi va jonli xabar olib tashlanadi', async () => {
+test('/stop: o\'yin to\'xtaydi va jonli xabar saqlanadi', async () => {
   const { g, host } = await startGame(4);
   const live = g.liveMsgId;
   await H.say(host, '/stop', group());
   await H.flush();
   assert.equal(g.finished, true);
-  assert.ok(world.deleted.some((d) => d.msgId === live));
+  assert.ok(world.retired.some((d) => d.msgId === live));
   // to'xtatilgan o'yinda hech qanday taymer ishlamaydi
   const sentBefore = world.sent.length;
   await advance(10 * 60 * 1000);
@@ -386,15 +386,14 @@ test('guruhga yuborish ishlamasa ham o\'yin to\'xtab qolmaydi', async () => {
   assert.equal(g.finished, true, 'o\'yin tugashi kerak, ' + sec + ' s');
 });
 
-test('jonli xabar: o\'chirib bo\'lmasa "tugadi" deb qoldiriladi (tugmalarsiz)', async () => {
+test('eski xabar matni saqlanadi, faqat tugmalar yopiladi', async () => {
   noKick();
   const { g } = await startGame(4);
   const live = g.liveMsgId;
-  world.deleteFail = true;
   await advance(60000);
-  const e = world.edits.find((x) => x.msgId === live && x.text === '✔️ Bosqich tugadi.');
-  assert.ok(e, 'eski xabar tugmasiz qoldirilishi kerak');
-  assert.equal(e.extra, undefined);
+  assert.deepEqual(world.retired.find(x => x.msgId === live).markup, { inline_keyboard: [] });
+  assert.equal(world.deleted.length, 0);
+  assert.ok(!world.edits.some(x => x.msgId === live && x.text === '✔️ Bosqich tugadi.'));
 });
 
 test('jonli xabar: foydalanuvchi o\'chirib yuborsa, yangisi chiqadi; "o\'zgarmadi" xatosi e\'tiborsiz', async () => {

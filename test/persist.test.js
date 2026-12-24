@@ -136,8 +136,8 @@ test('muhokama paytida qayta ishga tushsa: qolgan vaqt bilan davom etadi va keyi
   assert.equal(server.chatGame[CHAT], code);
   assert.equal(r.phase, 'discuss');
   assert.ok(groupTexts().some((t) => /qayta ishga tushdi/.test(t)), "guruhga xabar chiqmadi");
-  // eski jonli xabar o'chirildi, yangisi yuborildi
-  assert.ok(world.deleted.some((d) => d.chatId === CHAT && d.msgId === oldLive));
+  // eski jonli xabar tugmalari yopildi, yangisi yuborildi
+  assert.ok(world.retired.some((d) => d.chatId === CHAT && d.msgId === oldLive));
   assert.ok(r.liveMsgId && r.liveMsgId !== oldLive);
   // taymer: ~60 s qolgan edi. 55 s da hali muhokama, 70 s da 2-karta ochilishi boshlangan
   await advance(55000);

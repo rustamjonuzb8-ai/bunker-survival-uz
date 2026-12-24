@@ -173,3 +173,21 @@ test("havola bor bo'lsa fayl yuklanmaydi: Telegram'ga havola beriladi, keyin saq
     delete process.env.SELF_URL;
   }
 });
+
+test('/start menyusi video yuklanishini kutmaydi', async () => {
+  let release;
+  world.videoWait = new Promise(r => { release = r; });
+  try {
+    const ctx = await H.say(H.user(2112), '/start', H.privateChat(2112));
+    assert.equal(ctx.videos.length, 0);
+    assert.equal(ctx.replies.length, 1);
+    assert.ok(H.allDataOf(ctx.replies[0]).includes('rules_open'));
+    release();
+    await H.flush();
+    assert.equal(ctx.videos.length, 1);
+    assert.equal(ctx.replies.length, 1);
+  } finally {
+    release();
+    delete world.videoWait;
+  }
+});

@@ -263,7 +263,7 @@ async function trackMiddleware(ctx, next) {
       }
     }
   } catch (e) {
-    console.log('kuzatish xatosi:', e.message);
+    console.log('kuzatish xatosi:', safeError(e));
   }
   return next();
 }
@@ -587,13 +587,26 @@ const viewNew = VIEWS.new;
 const viewActive = VIEWS.active;
 const viewChats = VIEWS.chats;
 
+function safeError(e) {
+  return String(e?.message || e).replaceAll(TOKEN || 'no-token', '[hidden]').replace(/https?:\/\/[^\s]+/g, '[url]');
+}
+// Faqat takrorlash xavfsiz bo‘lgan tahrir va callback javoblari.
+async function retryEdit(run) {
+  try { return await run(); }
+  catch (e) {
+    if (!(e?.name === 'FetchError' || e?.response?.error_code >= 500 ||
+      ['ECONNRESET', 'ETIMEDOUT', 'EAI_AGAIN', 'EPIPE'].includes(e?.code))) throw e;
+    await new Promise(resolve => setTimeout(resolve, 350));
+    return run();
+  }
+}
 async function showView(ctx, v) {
   v = await v;
   const extra = Object.assign({ parse_mode: 'HTML', disable_web_page_preview: true }, v.kb);
   try {
-    await ctx.editMessageText(v.text, extra);
+    await retryEdit(() => ctx.editMessageText(v.text, extra));
   } catch (e) {
-    if (!/not modified/i.test(e.message || '')) console.log('panel yangilash xatosi:', e.message);
+    if (!/not modified/i.test(e.message || '')) throw e;
   }
 }
 async function sendView(ctx, v) {
@@ -643,12 +656,14 @@ bot.hears(Object.keys(ADMIN_BTNS), async (ctx, next) => {
 function adminAction(re, fn) {
   bot.action(re, async (ctx) => {
     if (!isAdmin(ctx)) return ctx.answerCbQuery('Faqat bot egasi uchun.', { show_alert: true });
+    const answer = ctx.answerCbQuery.bind(ctx);
+    ctx.answerCbQuery = (...args) => retryEdit(() => answer(...args));
     try {
       await fn(ctx);
     } catch (e) {
-      console.log('admin xatosi:', e.message);
+      console.log('admin xatosi:', safeError(e));
       try {
-        await ctx.answerCbQuery('Xatolik: ' + short(e.message, 150), { show_alert: true });
+        await ctx.answerCbQuery('Aloqa uzildi. Panelni qayta ochib, natijani tekshiring.', { show_alert: true });
       } catch (_) {}
     }
   });
@@ -693,7 +708,7 @@ adminAction(/^adm_gn_(-?\d+)$/, async (ctx) => {
   try {
     info = await bot.telegram.getChat(id);
   } catch (e) {
-    return ctx.answerCbQuery('Guruhga ulanib bo\'lmadi: ' + short(e.message, 120), { show_alert: true });
+    return ctx.answerCbQuery('Guruhga ulanib bo\'lmadi: ' + short(safeError(e), 120), { show_alert: true });
   }
   const link = await ensureChatLink({ id, username: info.username }, true);
   await ctx.answerCbQuery(link ? 'Yangi havola olindi' : 'Havola yaratib bo\'lmadi: bot admin emas yoki huquqi yo\'q', { show_alert: !link });
@@ -708,7 +723,7 @@ adminAction(/^adm_gy_(-?\d+)$/, async (ctx) => {
   try {
     await bot.telegram.leaveChat(id);
   } catch (e) {
-    return ctx.answerCbQuery('Chiqib bo\'lmadi: ' + short(e.message, 120), { show_alert: true });
+    return ctx.answerCbQuery('Chiqib bo\'lmadi: ' + short(safeError(e), 120), { show_alert: true });
   }
   const c = DB.chats[id];
   if (c) c.active = false;
@@ -944,7 +959,7 @@ bot.on('my_chat_member', async (ctx) => {
     }
     saveSoon();
   } catch (e) {
-    console.log('my_chat_member xatosi:', e.message);
+    console.log('my_chat_member xatosi:', safeError(e));
   }
 });
 
@@ -1092,14 +1107,14 @@ async function say(chatId, text, extra) {
     try {
       last = await bot.telegram.sendMessage(chatId, parts[i], partExtra);
     } catch (e) {
-      console.log('send xato:', e.message);
+      console.log('send xato:', safeError(e));
       // HTML belgilash Telegram'ga yoqmasa xabar yo'qolmasin: belgilarsiz oddiy matn qilib qayta yuboriladi
       if (partExtra && partExtra.parse_mode && /parse entities|can't find end/i.test(String((e && e.message) || ''))) {
         const plain = parts[i].replace(/<[^>]+>/g, '').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
         try {
           last = await bot.telegram.sendMessage(chatId, plain);
         } catch (e2) {
-          console.log('send xato (oddiy matn):', e2.message);
+          console.log('send xato (oddiy matn):', safeError(e2));
         }
       }
     }
@@ -1134,7 +1149,7 @@ async function sayPhoto(chatId, name, caption, extra) {
       if (!photoIds[name] && m && m.photo && m.photo.length) photoIds[name] = m.photo[m.photo.length - 1].file_id;
       return m;
     } catch (e) {
-      console.log('rasm yuborilmadi:', e && e.message);
+      console.log('rasm yuborilmadi:', safeError(e));
       delete photoIds[name]; // file_id eskirgan bo'lishi mumkin: keyingi safar fayldan yuboriladi
       if (stream) stream.destroy();
     }
@@ -1151,7 +1166,7 @@ function later(ms, fn) {
   const t = setTimeout(() => {
     Promise.resolve()
       .then(fn)
-      .catch((e) => console.log('taymer xatosi:', e && e.message));
+      .catch((e) => console.log('taymer xatosi:', safeError(e)));
   }, ms);
   if (t && t.unref) t.unref();
   return t;
@@ -1185,7 +1200,7 @@ function setTimer(g, sec, fn) {
     if (g.phaseId !== id || g.finished) return;
     Promise.resolve()
       .then(() => fn(g))
-      .catch((e) => console.log('taymer xatosi:', e && e.message));
+      .catch((e) => console.log('taymer xatosi:', safeError(e)));
   }, sec * 1000);
 }
 function closeGame(g) {
@@ -1199,7 +1214,7 @@ function closeGame(g) {
 
 // ---------- JONLI XABAR ----------
 // Har bosqichda guruhda BITTA xabar turadi va o'zi yangilanadi: chat to'lib ketmaydi.
-// Bosqich almashganda eskisi o'chirilib, yangisi chatning pastiga chiqadi (signal ham boradi).
+// Bosqich almashganda eski tugmalar yopilib, yangisi chatning pastiga chiqadi (signal ham boradi).
 // Telegram guruhga tahrirlashni cheklaydi (daqiqasiga ~20 ta), shuning uchun yangilashlar siyraklashtiriladi.
 const LIVE_MIN_EDIT_MS = Number(process.env.LIVE_MIN_EDIT_MS || 3500);
 const LIVE_TICK_MS = Number(process.env.LIVE_TICK_MS || 10000);
@@ -1282,7 +1297,7 @@ function liveRender(g) {
 
 // jonli xabar ustidagi barcha amallar navbat bilan bajariladi (bir-biriga xalaqit bermaydi)
 function liveEnqueue(g, fn) {
-  g.liveQ = (g.liveQ || Promise.resolve()).then(fn).catch((e) => console.log('jonli xabar xatosi:', e && e.message));
+  g.liveQ = (g.liveQ || Promise.resolve()).then(fn).catch((e) => console.log('jonli xabar xatosi:', safeError(e)));
   return g.liveQ;
 }
 function liveStopTimers(g) {
@@ -1291,19 +1306,20 @@ function liveStopTimers(g) {
   if (g.liveTimer) clearTimeout(g.liveTimer);
   g.liveTimer = null;
 }
-// eski jonli xabarni olib tashlash (o'chirib bo'lmasa, tugmalarsiz "tugadi" deb qoldiramiz)
+// Xabar matni va tarix saqlanadi. Faqat eski tugmalar yopiladi.
+async function retireButtons(telegram, chatId, id) {
+  if (!id) return;
+  try {
+    await retryEdit(() => telegram.editMessageReplyMarkup(chatId, id, undefined, { inline_keyboard: [] }));
+  } catch (e) {
+    if (!/not modified|not found/i.test(e.message)) console.warn('Tugmalarni yopib bo‘lmadi:', safeError(e));
+  }
+}
 async function liveDropNow(g) {
   const id = g.liveMsgId;
   g.liveMsgId = null;
   g.liveSig = '';
-  if (!id) return;
-  try {
-    await bot.telegram.deleteMessage(g.chatId, id);
-  } catch (e) {
-    try {
-      await bot.telegram.editMessageText(g.chatId, id, undefined, '✔️ Bosqich tugadi.');
-    } catch (e2) {}
-  }
+  await retireButtons(bot.telegram, g.chatId, id);
 }
 async function liveSendNew(g) {
   const r = liveRender(g);
@@ -1315,7 +1331,7 @@ async function liveSendNew(g) {
     g.liveAt = Date.now();
   }
 }
-// yangi bosqich: eskisini olib tashlab, yangisini yuboradi va taymer chizig'ini yurgizadi
+// yangi bosqich: eski tugmalarni yopib, yangisini yuboradi va taymer chizig'ini yurgizadi
 function liveOpen(g) {
   return liveEnqueue(g, async () => {
     if (g.finished) return;
@@ -1354,7 +1370,7 @@ async function liveEditNow(g) {
       g.liveMsgId = null;
       await liveSendNew(g);
     } else {
-      console.log('jonli xabar tahrir xatosi:', d);
+      console.log('jonli xabar tahrir xatosi:', safeError(d));
     }
   }
 }
@@ -1945,7 +1961,7 @@ function resumeTimer(g, ms, fn) {
     if (g.phaseId !== id || g.finished) return;
     Promise.resolve()
       .then(() => fn(g))
-      .catch((e) => console.log('taymer xatosi:', e && e.message));
+      .catch((e) => console.log('taymer xatosi:', safeError(e)));
   }, ms);
   if (g.timer.unref) g.timer.unref();
 }
@@ -2009,7 +2025,7 @@ function restoreGameList(list, savedAt) {
       if (!cur || cur.finished || (cur.createdAt || 0) <= (g.createdAt || 0)) chatGame[g.chatId] = g.code;
       restored.push(g);
     } catch (e) {
-      console.log("O'yinni tiklab bo'lmadi:", e && e.message);
+      console.log("O'yinni tiklab bo'lmadi:", safeError(e));
     }
   }
   return restored;
@@ -2017,7 +2033,7 @@ function restoreGameList(list, savedAt) {
 function restoreAndResume(r) {
   const list = restoreGameList(r.games, r.savedAt);
   if (list.length) console.log(`${list.length} ta o'yin tiklandi (${r.source})`);
-  for (const g of list) resumeGame(g, r.savedAt).catch((e) => console.log('tiklash xatosi:', e && e.message));
+  for (const g of list) resumeGame(g, r.savedAt).catch((e) => console.log('tiklash xatosi:', safeError(e)));
   return list;
 }
 
@@ -2168,11 +2184,7 @@ bot.command('bunker', async (ctx) => {
     const m = await ctx.reply(lobbyText(old), lobbyKeyboard(old));
     const prev = old.msgId;
     old.msgId = m.message_id;
-    if (prev) {
-      try {
-        await ctx.telegram.deleteMessage(ctx.chat.id, prev);
-      } catch (e) {}
-    }
+    await retireButtons(ctx.telegram, ctx.chat.id, prev);
     return;
   }
   const g = createRoom(ctx.chat.id, ctx.from.id);
@@ -2234,7 +2246,9 @@ async function sendIntroVideo(ctx, caption, keyboard) {
         delete DB.introVideo;
         saveSoon();
       }
-      console.warn('Welcome video delivery failed:', (error && (error.description || error.message)) || error);
+      console.warn('Welcome video delivery failed:', safeError(error));
+      // Aloqa uzilganda video yetib borgan bo‘lishi mumkin. Takroriy nusxa yubormaymiz.
+      if (error?.response?.error_code !== 400) return false;
     }
   }
   return false;
@@ -2268,11 +2282,16 @@ bot.start(async (ctx) => {
       [Markup.button.callback(RULES_BTN, 'rules_open')]
     ]);
     if (ctx.chat.type === 'private') {
-      // oddiy /start da video har safar ketadi (eski xatti-harakat); yuborilgan bo'lsa "ko'rgan" deb belgilanadi
-      // video orqada yuboriladi: yuklanish cho'zilsa ham bot boshqa xabarlarga javob berishda davom etadi
-      sendIntroVideo(ctx, caption, keyboard)
-        .then((sent) => (sent ? setIntroSeen(ctx.from, true) : ctx.reply(caption, keyboard)))
-        .catch((e) => console.log('Salomlashuv xatosi:', e && e.message));
+      // Menyu videoni kutmaydi, video esa alohida yuboriladi.
+      try {
+        await ctx.reply(caption, keyboard);
+      } catch (e) {
+        if (e?.response?.error_code === 403) return;
+        throw e;
+      }
+      sendIntroVideo(ctx, '📖 BUNKER qoidalari', {})
+        .then(sent => { if (sent) setIntroSeen(ctx.from, true); })
+        .catch(e => console.warn('Video xatosi:', safeError(e)));
     } else {
       await ctx.reply(caption, keyboard);
     }
@@ -2288,7 +2307,7 @@ bot.start(async (ctx) => {
     ctx,
     '📖 BUNKER qoidalari\n\nVideoni oxirigacha ko\'ring, o\'yin shunday o\'ynaladi. Batafsil yozma qoida uchun pastdagi tugmani bosing 👇',
     Markup.inlineKeyboard([[Markup.button.callback(RULES_BTN, 'rules_open')]])
-  ).catch((e) => console.log('Video xatosi:', e && e.message));
+  ).catch((e) => console.log('Video xatosi:', safeError(e)));
   await ctx.reply(r.text, htmlKb([backRow(g)]));
 });
 
@@ -2409,35 +2428,47 @@ bot.on('text', async (ctx, next) => {
   );
 });
 
-bot.catch((err) => console.log('Xato:', err.message));
+bot.catch((err) => console.log('Xato:', safeError(err)));
 
 // ---------- ISHGA TUSHIRISH ----------
 // Telegraf bir to'plam xabarlar to'liq bajarilmaguncha yangilarini olmaydi. Uzun ish (o'yinni boshlash,
 // ko'p xabar yuborish) hamma guruhlarda tugmalarni qotirib qo'ymasligi uchun ishlov berish orqada davom etadi.
 function detachUpdates(b) {
+  const pending = new Set();
   const handle = b.handleUpdate.bind(b);
   b.handleUpdate = (...args) => {
-    handle(...args).catch((e) => console.log('update xatosi:', e && e.message));
+    const task = handle(...args).catch(e => console.log('update xatosi:', safeError(e)));
+    pending.add(task);
+    task.finally(() => pending.delete(task));
     return Promise.resolve();
   };
+  return () => Promise.allSettled([...pending]);
 }
 // opts.handlers=false: jarayon darajasidagi (SIGTERM, uncaughtException) ishlovchilar o'rnatilmaydi (testlar uchun)
 function startServer(opts) {
   opts = Object.assign({ handlers: true, exit: (code) => process.exit(code) }, opts);
   gamePersister.reset(); // tiklash tugamaguncha hech narsa yozilmaydi
-  if (opts.handlers) detachUpdates(bot);
+  const drain = opts.handlers ? detachUpdates(bot) : async () => {};
+  let lastPoll = null;
+  let polling = false;
+  function status() {
+    const age = lastPoll === null ? null : Math.floor((Date.now() - lastPoll) / 1000);
+    const ok = !stopping && polling && age !== null && age < 120 && !restoreGate;
+    return { ok, telegram: { polling, lastSuccessSecAgo: age } };
+  }
   const app = express();
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   app.get('/', (req, res) => res.send('BUNKER bot ishlayapti'));
   app.get('/intro.mp4', (req, res) => res.sendFile(INTRO_VIDEO_PATH));
-  app.get('/healthz', (req, res) =>
-    res.json({
-      ok: true,
+  app.get('/healthz', (req, res) => {
+    const state = status();
+    return res.status(state.ok ? 200 : 503).json({
+      ...state,
       uptimeSec: Math.round(process.uptime()),
       games: Object.values(games).filter((g) => !g.finished).length,
       queue: bot.telegram.limiter ? bot.telegram.limiter.stats() : null
-    })
-  );
+    });
+  });
   const httpServer = app.listen(process.env.PORT || 3000);
 
   // Telegram so'rovlari tezlik navbatidan o'tadi (429 dan himoya)
@@ -2451,20 +2482,37 @@ function startServer(opts) {
       if (!q) console.log('Xabar navbati o\'rnatilmadi (telegram.callApi topilmadi): bot navbatsiz ishlaydi');
     }
   } catch (e) {
-    console.log('Xabar navbatini o\'rnatib bo\'lmadi:', e && e.message);
+    console.log('Xabar navbatini o\'rnatib bo\'lmadi:', safeError(e));
   }
 
   // Telegram bilan aloqa uzilsa (masalan ECONNRESET), bot o'chib qolmasligi uchun qayta urinadi
   let stopping = false;
+  if (typeof bot.telegram.callApi === 'function') {
+    const api = bot.telegram.callApi.bind(bot.telegram);
+    bot.telegram.callApi = async (method, payload, extra) => {
+      if (method !== 'getUpdates' || !payload?.timeout) return api(method, payload, extra);
+      try {
+        // Birinchi tekshiruvda 50 soniya kutmasdan Telegram javobini olamiz.
+        const updates = await api(method, polling ? payload : { ...payload, timeout: 1 }, extra);
+        lastPoll = Date.now();
+        polling = true;
+        return updates;
+      } catch (e) {
+        polling = false;
+        throw e;
+      }
+    };
+  }
   async function launchWithRetry() {
     for (let attempt = 1; !stopping; attempt++) {
       try {
-        await bot.launch({ dropPendingUpdates: true });
+        await bot.launch({ dropPendingUpdates: false });
         return;
       } catch (e) {
+        polling = false;
         if (stopping) return;
         const wait = Math.min(30000, 3000 * attempt);
-        console.log(`launch xatosi (${attempt}-urinish):`, e.message, `— ${wait / 1000} soniyadan keyin qayta uriniladi`);
+        console.log(`launch xatosi (${attempt}-urinish):`, safeError(e), `— ${wait / 1000} soniyadan keyin qayta uriniladi`);
         await new Promise((r) => setTimeout(r, wait));
       }
     }
@@ -2482,7 +2530,7 @@ function startServer(opts) {
       const r = await gamePersister.read();
       if (r) restoreAndResume(r);
     } catch (e) {
-      console.log("O'yinlarni tiklashda xato:", e && e.message);
+      console.log("O'yinlarni tiklashda xato:", safeError(e));
     } finally {
       gamePersister.markReady();
       restoreGate = null;
@@ -2492,10 +2540,10 @@ function startServer(opts) {
 
   let restored = Promise.resolve();
   const ready = loadDB()
-    .catch((e) => console.log('loadDB xatosi:', e && e.message))
+    .catch((e) => console.log('loadDB xatosi:', safeError(e)))
     .then(() => {
       restored = restoreAll();
-      return launchWithRetry();
+      return opts.handlers ? restored.then(launchWithRetry) : launchWithRetry();
     });
 
   // o'yinlar holati o'zgarganda 2 soniya ichida saqlanadi; Supabase ulanmay qolgan bo'lsa qayta uriniladi
@@ -2511,7 +2559,7 @@ function startServer(opts) {
         console.log("Statistika Supabase'dan keyinroq yuklandi");
       }
     } catch (e) {
-      console.log('qayta ulanish xatosi:', e && e.message);
+      console.log('qayta ulanish xatosi:', safeError(e));
     }
   }, 20000);
   if (retryTimer.unref) retryTimer.unref();
@@ -2528,20 +2576,21 @@ function startServer(opts) {
 
   // kutilmagan xato butun botni (va barcha o'yinlarni) to'xtatib qo'ymasligi uchun
   if (opts.handlers) {
-    process.on('unhandledRejection', (e) => console.log('Ushlanmagan xato:', e && e.message));
-    process.on('uncaughtException', (e) => console.log('Kutilmagan xato:', e && e.stack ? e.stack : e));
+    process.on('unhandledRejection', (e) => console.log('Ushlanmagan xato:', safeError(e)));
+    process.on('uncaughtException', (e) => console.log('Kutilmagan xato:', safeError(e)));
   }
 
   // To'g'ri o'chirish: oxirgi holat saqlanadi (o'yinlar ham), keyin chiqiladi
   async function shutdown(sig) {
     if (stopping) return;
     stopping = true;
-    try {
-      await Promise.race([Promise.all([saveNow(), gamePersister.tick(true)]), sleep(8000)]);
-    } catch (e) {}
-    try {
-      bot.stop(sig);
-    } catch (e) {}
+    try { bot.stop(sig); } catch (_) {}
+    clearInterval(persistTimer);
+    clearInterval(retryTimer);
+    clearInterval(cleanTimer);
+    // Yangi xabar olishni to‘xtatib, boshlangan ishlarni saqlashdan oldin kutamiz.
+    await Promise.race([Promise.allSettled([restored, drain()]), sleep(10000)]);
+    await Promise.race([Promise.allSettled([saveNow(), gamePersister.tick(true)]), sleep(8000)]);
     try {
       httpServer.close();
     } catch (e) {}
@@ -2565,7 +2614,7 @@ function startServer(opts) {
   if (cleanTimer.unref) cleanTimer.unref();
 
   // ready: boshlanish tugadi; restored: saqlangan o'yinlar tiklandi
-  return { ready, restoredPromise: () => restored, shutdown, httpServer };
+  return { ready, status, restoredPromise: () => restored, shutdown, httpServer };
 }
 if (require.main === module) startServer();
 
